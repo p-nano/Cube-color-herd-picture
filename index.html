@@ -1,0 +1,329 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>RGB立方体</title>
+<meta name="claude:search" content="RGB色空間を点の立方体で表示するビューア。ドラッグで回転、拡大縮小ができ、点を選ぶとRGB値とカラーコードがわかる。半透明の表示と実際の色の表示を切り替えられる。">
+<style>
+:root{--bg:#f2f2f2;--fg:#1c1c1c;--line:#8888;--panel:#fff;color-scheme:light}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#121214;--fg:#eee;--line:#7778;--panel:#222226;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#121214;--fg:#eee;--line:#7778;--panel:#222226;color-scheme:dark}
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+*{box-sizing:inherit}
+html,body{height:100%;margin:0}
+body{min-height:100%;height:auto!important;display:flex;flex-direction:column;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,"Hiragino Sans",sans-serif}
+header,footer{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;justify-content:center;padding:12px}
+h1{font-size:18px;margin:0}
+button{font:inherit;color:var(--fg);background:var(--panel);border:1px solid var(--line);padding:6px 14px;cursor:pointer}
+button[aria-pressed="true"]{background:var(--fg);color:var(--bg)}
+canvas{flex:1 0 360px;min-height:0;width:100%;touch-action:none;cursor:grab}
+#chip{width:28px;height:28px;border:1px solid var(--line)}
+#info{min-width:17em;font-variant-numeric:tabular-nums}
+label{display:flex;gap:8px;align-items:center}
+header,footer{gap:8px 14px;padding:8px}
+input:not([type]),select{font:inherit;color:var(--fg);background:var(--panel);border:1px solid var(--line);padding:5px}
+#bar{width:100%;max-width:420px;font-size:13px}
+.g{height:18px;margin-bottom:6px}
+.g.split{display:flex;height:34px}
+.g.split button{flex:1;min-width:0;padding:0;border:0}
+.ctl{float:right}.ctl button{padding:0 8px}.ctl input{width:4em;font:inherit;color:var(--fg);background:var(--panel);border:1px solid var(--line)}
+.g{clear:both}
+#info{user-select:all}
+#bar[hidden]{display:none}
+</style>
+</head>
+<body>
+<header>
+  <h1>RGB立方体</h1>
+  <div>
+    <button id="soft" aria-pressed="true">半透明</button><button id="true" aria-pressed="false">実際の色</button>
+  </div>
+  <label>分割数 <input id="n" type="range" min="3" max="16" value="8"><output id="nv">8</output></label>
+  <label><input id="spin" type="checkbox"> 自動回転</label>
+  <label>断面 <select id="axis"><option value="-1">なし</option><option value="0">Rを固定</option><option value="1">Gを固定</option><option value="2">Bを固定</option></select></label>
+  <label><input id="sv" type="range" min="0" max="255" value="128" disabled aria-label="断面の値"><output id="svv">128</output></label>
+  <input id="q" size="14" placeholder="#FF8800 / 255,136,0" aria-label="色を検索（Enterで実行）">
+  <button id="line" aria-pressed="false">2色を結ぶ</button>
+  <label><input id="lr" type="checkbox" checked>RGBの直線</label><label><input id="lh" type="checkbox" checked>HSVの直線</label><label><input id="lc" type="checkbox" checked>円柱の直線</label><label><input id="lo" type="checkbox" checked>OKLCHの直線</label>
+  <button id="hsv" aria-pressed="false">HSVに変形</button>
+  <button id="ok" aria-pressed="false">OKLCHに変形</button>
+</header>
+<canvas id="c" aria-label="RGB立方体。ドラッグまたは矢印キーで回転" tabindex="0"></canvas>
+<footer><div id="bar" hidden><div>RGBの直線（実線）<div id="br" class="g"></div></div><div>HSVの直線（点線）<div id="bh" class="g"></div></div><div>円柱の直線（丸の列）<div id="bc" class="g"></div></div><div>OKLCHの直線（四角の列）<div id="bo" class="g"></div></div></div><div id="chip"></div><div id="info">点に触れると色の値が出ます</div></footer>
+<script>
+const $=id=>document.getElementById(id),c=$('c'),g=c.getContext('2d');
+let ry=-0.6,rx=0.45,zoom=1,soft=true,n=8,drawn=[],sel=null,W,H;
+$('spin').checked=!matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+let t=0,goal=0,axis=-1,lineMode=false,ends=[],down=null;
+let t2=0,goal2=0;
+function oklab(rgb){
+  const [r,g,b]=rgb.map(v=>(v/=255)<=.04045?v/12.92:((v+.055)/1.055)**2.4);
+  const l=Math.cbrt(.4122214708*r+.5363325363*g+.0514459929*b),
+    m=Math.cbrt(.2119034982*r+.6806995451*g+.1073969566*b),
+    s=Math.cbrt(.0883024619*r+.2817188376*g+.6299787005*b);
+  return [.2104542553*l+.793617785*m-.0040720468*s,
+    1.9779984951*l-2.428592205*m+.4505937099*s,
+    .0259040371*l+.7827717662*m-.808675766*s];
+}
+function fromOklab(L,a,b){
+  const l=(L+.3963377774*a+.2158037573*b)**3,m=(L-.1055613458*a-.0638541728*b)**3,s=(L-.0894841775*a-1.291485548*b)**3;
+  return [4.0767416621*l-3.3077115913*m+.2309699292*s,
+    -1.2684380046*l+2.6097574011*m-.3413193965*s,
+    -.0041960863*l-.7034186147*m+1.707614701*s].map(v=>{
+      v=Math.max(0,Math.min(1,v));
+      return Math.round(255*(v<=.0031308?12.92*v:1.055*v**(1/2.4)-.055));
+    });
+}
+function toLch(rgb){
+  const [L,a,b]=oklab(rgb),C=Math.hypot(a,b);
+  return [L,C,C<1e-4?null:Math.atan2(b,a)];
+}
+function okAt(u){
+  const [a,b]=ends.map(toLch),h0=a[2]??b[2]??0,h1=b[2]??h0,T=2*Math.PI;
+  const h=h0+((((h1-h0+Math.PI)%T)+T)%T-Math.PI)*u,L=a[0]+(b[0]-a[0])*u,C=a[1]+(b[1]-a[1])*u;
+  return fromOklab(L,C*Math.cos(h),C*Math.sin(h));
+}
+function project(r,gr,b){
+  const max=Math.max(r,gr,b),d=max-Math.min(r,gr,b);
+  const h=!d?0:max===r?(gr-b)/d:max===gr?(b-r)/d+2:(r-gr)/d+4;
+  const a=h*Math.PI/3,sat=max?d/max*.6:0,e=t*t*(3-2*t);
+  const mix=(u,v)=>u+(v-u)*e;
+  let x=mix(r/255-.5,sat*Math.cos(a)),y=mix(gr/255-.5,max/255-.5),z=mix(b/255-.5,sat*Math.sin(a));
+  if(t2){
+    const [L,oa,ob]=oklab([r,gr,b]),f=t2*t2*(3-2*t2);
+    x+=(oa*1.9-(r/255-.5))*f;y+=(L-.5-(gr/255-.5))*f;z+=(ob*1.9-(b/255-.5))*f;
+  }
+  const x1=x*Math.cos(ry)+z*Math.sin(ry), z1=-x*Math.sin(ry)+z*Math.cos(ry);
+  const y1=y*Math.cos(rx)-z1*Math.sin(rx), z2=y*Math.sin(rx)+z1*Math.cos(rx);
+  const p=3/(3-z2), s=Math.min(W,H)*.54*zoom*p;
+  return {x:W/2+x1*s,y:H/2-y1*s,z:z2,p,r,g:gr,b};
+}
+const sprites=new Map();
+function sprite(col){
+  let s=sprites.get(col);
+  if(!s){
+    if(sprites.size>6000)sprites.clear();
+    s=document.createElement('canvas');s.width=s.height=32;
+    const x=s.getContext('2d'),gd=x.createRadialGradient(11,11,0,16,16,16);
+    gd.addColorStop(0,`rgba(${col},.85)`);gd.addColorStop(.7,`rgba(${col},.45)`);gd.addColorStop(1,`rgba(${col},.1)`);
+    x.fillStyle=gd;x.beginPath();x.arc(16,16,16,0,7);x.fill();
+    sprites.set(col,s);
+  }
+  return s;
+}
+function draw(){
+  const d=Math.min(devicePixelRatio||1,soft?1.5:2);
+  W=c.clientWidth;H=c.clientHeight;
+  if(c.width!==Math.round(W*d)||c.height!==Math.round(H*d)){c.width=Math.round(W*d);c.height=Math.round(H*d)}
+  g.setTransform(d,0,0,d,0,0);g.clearRect(0,0,W,H);
+  const css=getComputedStyle(document.documentElement);
+  g.strokeStyle=css.getPropertyValue('--line');g.lineWidth=1;
+  for(let i=0;i<8;i++)for(const bit of [1,2,4])if(!(i&bit)){
+    g.beginPath();
+    for(let s=0;s<=24;s++){
+      const q=project(...[1,2,4].map(k=>255*(k===bit?s/24:i&k?1:0)));
+      g.lineTo(q.x,q.y);
+    }
+    g.stroke();
+  }
+  drawn=[];
+  const all=Array.from({length:n},(_,i)=>Math.round(i*255/(n-1)));
+  const [A,B,C]=[0,1,2].map(k=>k===axis?[+$('sv').value]:all);
+  for(const i of A)for(const j of B)for(const k of C)drawn.push(project(i,j,k));
+  drawn.sort((a,b)=>a.z-b.z);
+  const base=Math.min(W,H)*.54*zoom/(n-1);
+  for(const q of drawn){
+    const col=`${q.r},${q.g},${q.b}`;
+    q.rad=Math.max(2,base*q.p*(soft?.42:.2));
+    if(soft)g.drawImage(sprite(col),q.x-q.rad,q.y-q.rad,q.rad*2,q.rad*2);
+    else{g.fillStyle=`rgb(${col})`;g.beginPath();g.arc(q.x,q.y,q.rad,0,7);g.fill()}
+  }
+  g.fillStyle=css.getPropertyValue('--fg');g.font='bold 14px system-ui';g.textAlign='center';
+  for(const [name,r,gr,b] of [['黒',0,0,0],['R',255,0,0],['G',0,255,0],['B',0,0,255],['白',255,255,255]]){
+    const q=project(r,gr,b);g.fillText(name,q.x+(q.x-W/2)*.12,q.y+(q.y-H/2)*.12+(name==='黒'?16:-8));
+  }
+  if(ends.length===2)for(const [id,at,dash] of [['lr',rgbAt,[]],['lh',hsvAt,[1]],['lc',cylAt,'dot'],['lo',okAt,'sq']]){
+    if(!$(id).checked)continue;
+    const q=Array.from({length:81},(_,i)=>project(...at(i/80)));
+    g.lineCap='round';
+    if(dash==='dot'||dash==='sq'){
+      for(let i=4;i<80;i+=5){
+        g.fillStyle=`rgb(${at(i/80)})`;g.strokeStyle=css.getPropertyValue('--fg');g.lineWidth=1.5;
+        g.beginPath();if(dash==='sq')g.rect(q[i].x-5,q[i].y-5,10,10);else g.arc(q[i].x,q[i].y,5,0,7);g.fill();g.stroke();
+      }
+      continue;
+    }
+    for(const outline of [true,false])for(let i=1;i<=80;i++){
+      if(dash.length&&(i-1)%10>=4)continue;
+      g.lineWidth=(dash.length?7:6)+(outline?3:0);
+      g.strokeStyle=outline?css.getPropertyValue('--fg'):`rgb(${at(i/80)})`;
+      g.beginPath();g.moveTo(q[i-1].x,q[i-1].y);g.lineTo(q[i].x,q[i].y);g.stroke();
+    }
+  }
+  for(const e of ends){
+    const q=project(...e);g.fillStyle=`rgb(${e})`;g.strokeStyle=css.getPropertyValue('--fg');g.lineWidth=2;
+    g.beginPath();g.arc(q.x,q.y,9,0,7);g.fill();g.stroke();
+  }
+  if(sel){
+    const q=project(...sel);
+    g.strokeStyle=css.getPropertyValue('--fg');g.lineWidth=2;
+    g.beginPath();g.arc(q.x,q.y,Math.max(8,base*q.p*.45),0,7);g.stroke();
+  }
+}
+function pick(e){
+  const b=c.getBoundingClientRect(),x=e.clientX-b.left,y=e.clientY-b.top;
+  for(let i=drawn.length-1;i>=0;i--){
+    const q=drawn[i];
+    if(Math.hypot(q.x-x,q.y-y)<=Math.max(q.rad,6)){
+      show([q.r,q.g,q.b]);return q;
+    }
+  }
+}
+function show(rgb){
+  sel=rgb;
+  const hex='#'+rgb.map(v=>v.toString(16).padStart(2,'0')).join('').toUpperCase();
+  $('chip').style.background=hex;
+  $('info').textContent=`R ${rgb[0]}　G ${rgb[1]}　B ${rgb[2]}　${hex}`;
+  draw();
+}
+function rgbAt(u){return ends[0].map((v,k)=>Math.round(v+(ends[1][k]-v)*u))}
+function toHsv([r,g,b]){
+  const max=Math.max(r,g,b),d=max-Math.min(r,g,b);
+  const h=!d?null:max===r?((g-b)/d+6)%6:max===g?(b-r)/d+2:(r-g)/d+4;
+  return [h,max?d/max:0,max/255];
+}
+function hsvAt(u){
+  const a=toHsv(ends[0]),b=toHsv(ends[1]);
+  const h0=a[0]??b[0]??0,h1=b[0]??h0;
+  const h=(h0+(((h1-h0+9)%6)-3)*u+6)%6,sat=a[1]+(b[1]-a[1])*u,v=a[2]+(b[2]-a[2])*u;
+  return toRgb(h,sat,v);
+}
+function toRgb(h,sat,v){
+  return [5,3,1].map(o=>{const k=(o+h)%6;return Math.round(255*v*(1-sat*Math.max(0,Math.min(k,4-k,1))))});
+}
+function cylAt(u){
+  const [a,b]=ends.map(e=>{const [h,sat,v]=toHsv(e),r=(h??0)*Math.PI/3;return [sat*Math.cos(r),sat*Math.sin(r),v]});
+  const [x,z,v]=a.map((n,k)=>n+(b[k]-n)*u);
+  return toRgb((Math.atan2(z,x)*3/Math.PI+6)%6,Math.min(1,Math.hypot(x,z)),v);
+}
+const split={br:{on:false,n:5},bh:{on:false,n:5},bc:{on:false,n:5},bo:{on:false,n:5}};
+const hexOf=rgb=>'#'+rgb.map(v=>v.toString(16).padStart(2,'0')).join('').toUpperCase();
+function updateBar(){
+  $('bar').hidden=ends.length<2;
+  if(ends.length<2)return;
+  for(const [box,id,at] of [['lr','br',rgbAt],['lh','bh',hsvAt],['lc','bc',cylAt],['lo','bo',okAt]]){
+    const el=$(id),st=split[id];
+    el.parentElement.hidden=!$(box).checked;
+    el.textContent='';el.classList.toggle('split',st.on);
+    el.style.background=st.on?'none':`linear-gradient(90deg,${Array.from({length:21},(_,i)=>`rgb(${at(i/20)})`)})`;
+    if(st.on)for(let i=0;i<st.n;i++){
+      const rgb=at(i/(st.n-1)),hex=hexOf(rgb),btn=document.createElement('button');
+      btn.style.background=hex;btn.setAttribute('aria-label',hex);btn.title=hex;
+      btn.onclick=()=>copy(rgb);el.append(btn);
+    }
+  }
+}
+async function copy(rgb){
+  show(rgb);
+  const text=$('info').textContent;
+  try{await navigator.clipboard.writeText(hexOf(rgb));$('info').textContent=text+'（コピーしました）'}
+  catch{$('info').textContent=text+'（コードを長押しでコピー）'}
+}
+for(const id in split){
+  const box=document.createElement('span');box.className='ctl';
+  box.innerHTML='<button aria-pressed="false">分割</button> 色の数 <input type="number" min="2" max="20" value="5">';
+  const [btn,num]=box.children;
+  btn.onclick=()=>{split[id].on=!split[id].on;btn.setAttribute('aria-pressed',split[id].on);updateBar()};
+  num.onchange=()=>{
+    split[id].n=Math.max(2,Math.min(20,Math.round(+num.value)||5));num.value=split[id].n;
+    split[id].on=true;btn.setAttribute('aria-pressed',true);updateBar();
+  };
+  $(id).before(box);
+}
+function addEnd(rgb){
+  if(!lineMode)return;
+  if(ends.length===2)ends=[];
+  ends.push(rgb);
+  updateBar();
+  if(ends.length<2)$('info').textContent='もう1色選んでください';
+  draw();
+}
+$('q').onkeydown=e=>{
+  if(e.key!=='Enter')return;
+  let s=e.target.value.trim(),rgb;
+  const m=s.match(/^#?([0-9a-f]{3}|[0-9a-f]{6})$/i);
+  if(m){const h=m[1].length===3?m[1].replace(/./g,'$&$&'):m[1];rgb=[0,2,4].map(i=>parseInt(h.slice(i,i+2),16))}
+  else rgb=s.split(/[\s,、]+/).map(Number);
+  if(rgb.length!==3||!rgb.every(v=>Number.isInteger(v)&&v>=0&&v<=255)){$('info').textContent='#FF8800 か 255,136,0 の形で入力してください';return}
+  show(rgb);addEnd(rgb);
+};
+$('lr').onchange=$('lh').onchange=$('lc').onchange=$('lo').onchange=()=>{updateBar();draw()};
+$('axis').onchange=e=>{axis=+e.target.value;$('sv').disabled=axis<0;sel=null;draw()};
+$('sv').oninput=e=>{$('svv').value=e.target.value;sel=null;draw()};
+$('line').onclick=()=>{
+  lineMode=!lineMode;ends=[];$('bar').hidden=true;
+  $('line').setAttribute('aria-pressed',lineMode);
+  $('info').textContent=lineMode?'点を2つ選んでください':'点に触れると色の値が出ます';
+  draw();
+};
+$('ok').onclick=()=>{
+  goal2=1-goal2;goal=0;
+  $('ok').setAttribute('aria-pressed',!!goal2);$('hsv').setAttribute('aria-pressed',false);
+  if(goal2)$('info').textContent='円周が色相、中心からの距離がクロマ、高さが明るさ(L)';
+};
+$('hsv').onclick=()=>{
+  goal=1-goal;goal2=0;$('ok').setAttribute('aria-pressed',false);$('hsv').setAttribute('aria-pressed',!!goal);
+  if(goal)$('info').textContent='円周が色相、中心からの距離が彩度、高さが明度';
+};
+const pts=new Map();
+c.onpointerdown=e=>{c.setPointerCapture(e.pointerId);pts.set(e.pointerId,e);$('spin').checked=false;down=pts.size===1?e:null};
+c.onpointermove=e=>{
+  const old=pts.get(e.pointerId);
+  if(!old){if(!$('spin').checked)pick(e);return}
+  if(pts.size===2){
+    const o=[...pts.values()].find(p=>p!==old);
+    const before=Math.hypot(old.clientX-o.clientX,old.clientY-o.clientY);
+    if(before)setZoom(zoom*Math.hypot(e.clientX-o.clientX,e.clientY-o.clientY)/before);
+  }else{
+    ry+=(e.clientX-old.clientX)*.01;
+    rx=Math.max(-1.57,Math.min(1.57,rx+(e.clientY-old.clientY)*.01));
+  }
+  pts.set(e.pointerId,e);draw();
+};
+c.onpointerup=e=>{
+  pts.delete(e.pointerId);
+  if(down&&Math.hypot(e.clientX-down.clientX,e.clientY-down.clientY)<6){const q=pick(e);if(q)addEnd([q.r,q.g,q.b])}
+  down=null;
+};
+c.onpointercancel=e=>{pts.delete(e.pointerId);down=null};
+function setZoom(z){zoom=Math.max(.5,Math.min(3,z));draw()}
+c.addEventListener('wheel',e=>{e.preventDefault();setZoom(zoom*Math.exp(-e.deltaY*.001))},{passive:false});
+c.onkeydown=e=>{
+  const m={ArrowLeft:[-.1,0],ArrowRight:[.1,0],ArrowUp:[0,-.1],ArrowDown:[0,.1]}[e.key];
+  if(m){e.preventDefault();ry+=m[0];rx+=m[1];draw()}
+};
+for(const id of ['soft','true'])$(id).onclick=()=>{
+  soft=id==='soft';
+  $('soft').setAttribute('aria-pressed',soft);$('true').setAttribute('aria-pressed',!soft);draw();
+};
+$('n').oninput=e=>{n=+e.target.value;$('nv').value=n;sel=null;draw()};
+addEventListener('resize',draw);
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change',draw);
+new MutationObserver(draw).observe(document.documentElement,{attributes:true});
+let last=0;
+(function loop(now=0){
+  if(now-last<30){requestAnimationFrame(loop);return}
+  last=now;
+  const spin=$('spin').checked,moving=t!==goal||t2!==goal2;
+  if(spin)ry+=.008;
+  const step=(v,to)=>to>v?Math.min(to,v+.04):Math.max(to,v-.04);
+  if(moving){t=step(t,goal);t2=step(t2,goal2)}
+  if(spin||moving)draw();
+  requestAnimationFrame(loop);
+})();
+draw();
+</script>
+</body>
+</html>
